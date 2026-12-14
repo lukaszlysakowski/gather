@@ -9,13 +9,37 @@ const GRID_N = 300;
 // --- gather layout ---
 const SC = 1500, SW = 1000, G = 70, P = 95;
 const TW = P + SW + G + SC + G + SW + P;   // 3830
-const TH = P + SC + P;                       // 1690
+const BASE_TH = P + SC + P;                  // 1690 — the triptych's own height
 const WING_Y = P + (SC - SW) / 2;            // 345 — wings vertically centered
+// Paper: the sheet keeps its width and takes the paper's proportions (landscape). The panels stay
+// square and the triptych is centred vertically on the taller sheet. 'original' is the old 3830 × 1690.
+const PAPERS = {
+    '11x17':  { label: '11×17"',  ratio: 17 / 11 },
+    '12x18':  { label: '12×18"',  ratio: 18 / 12 },
+    a3:       { label: 'A3',      ratio: 420 / 297 },
+    a4:       { label: 'A4',      ratio: 297 / 210 },
+    letter:   { label: 'Letter',  ratio: 11 / 8.5 },
+    original: { label: 'original', ratio: TW / BASE_TH }
+};
+const PAPER_KEYS = Object.keys(PAPERS);
+const PAPER_KEY = 'gather-paper';
+let TH = BASE_TH;
+let OY = 0;                                  // vertical offset of the triptych on the sheet
 const PANELS = [
     { x0: P, y0: WING_Y, s: SW },                            // LEFT
     { x0: P + SW + G, y0: P, s: SC },                        // CENTER
     { x0: P + SW + G + SC + G, y0: WING_Y, s: SW, flip: true } // RIGHT (horizontally mirrored)
 ];
+const PANEL_Y0 = PANELS.map(r => r.y0);
+
+function applyPaper() {
+    const h = Math.round(TW / PAPERS[PAPER_KEYS[ui.paper]].ratio);
+    TH = Math.max(h, BASE_TH);
+    OY = Math.round((TH - BASE_TH) / 2);
+    PANELS.forEach((r, i) => { r.y0 = PANEL_Y0[i] + OY; });
+    if (typeof width !== 'undefined' && width && height !== TH) resizeCanvas(TW, TH);
+    try { localStorage.setItem(PAPER_KEY, PAPER_KEYS[ui.paper]); } catch (e) { /* private mode */ }
+}
 
 const PAPER = '#F7E6D4';
 const INK = '#1A1613';
@@ -29,6 +53,7 @@ const PROGRESSIONS = {
 };
 
 const CONTROL_DEFS = [
+    { key: 'paper',       label: 'Paper',       opts: Object.values(PAPERS).map(p => p.label),     def: 0, setting: true },
     { key: 'scale',       label: 'Scale',       opts: ['Fine', 'Med', 'Broad'],                    def: 1 },
     { key: 'strength',    label: 'Strength',    opts: ['Low', 'Med', 'High'],                      def: 1 },
     { key: 'count',       label: 'Count',       opts: ['Low', 'Med', 'High'],                      def: 0 },
@@ -42,7 +67,9 @@ const CONTROL_DEFS = [
 
 // `display: true` controls only affect rendering — toggling them re-draws (renderAll) instead of
 // re-running the simulation, and they are left out of randomize.
-const ui = { scale: 1, strength: 1, count: 0, balance: 1, seeding: 0, progression: 1, settle: 1, wobble: 0, borders: 0 };
+const ui = {
+    paper: (() => { try { const i = PAPER_KEYS.indexOf(localStorage.getItem(PAPER_KEY)); return i >= 0 ? i : 0; } catch (e) { return 0; } })(),
+    scale: 1, strength: 1, count: 0, balance: 1, seeding: 0, progression: 1, settle: 1, wobble: 0, borders: 0 };
 
 const state = {
     masterSeed: 1,
@@ -495,6 +522,7 @@ function buildThread() {
 
 function regenerate(newSeed) {
     if (newSeed) state.masterSeed = Math.floor(Math.random() * 1e9);
+    applyPaper();
     randomSeed(state.masterSeed);
     rollField();
     runPanels();
@@ -575,7 +603,7 @@ function renderAll() {
     fill(INK);
     textSize(24);
     textAlign(RIGHT, BASELINE);
-    text(signatureText(), TW - P, TH - P + 40);
+    text(signatureText(), TW - P, OY + P + SC + 40);
     noFill();
 }
 
@@ -585,7 +613,7 @@ function syncControlButtons() {
 
 function randomizeAll() {
     for (const def of CONTROL_DEFS) {
-        if (def.display) continue;
+        if (def.display || def.setting) continue;   // paper is a setting, not part of the piece
         ui[def.key] = Math.floor(Math.random() * def.opts.length);
     }
     syncControlButtons();
@@ -606,7 +634,7 @@ function setupControls() {
         btn.addEventListener('click', () => {
             ui[def.key] = (ui[def.key] + 1) % def.opts.length;
             btn.textContent = def.opts[ui[def.key]];
-            if (def.display) renderAll(); else regenerate(false);
+            if (def.display) renderAll(); else regenerate(false);   // regenerate applies a paper change
         });
         ctrlButtons[def.key] = btn;
         row.appendChild(lab);
@@ -657,7 +685,7 @@ function buildSVG() {
     s += svgPass('Streaks-heavy', INK, 0.8, heavy);
     s += svgPass('Thread', RED, 1.7, threadPaths);
     s += `  <g id="Signature" inkscape:groupmode="layer" inkscape:label="Signature">\n` +
-        `    <text x="${TW - P}" y="${TH - P + 40}" text-anchor="end" font-family="monospace" font-size="24" fill="${INK}">${signatureText()}</text>\n  </g>\n`;
+        `    <text x="${TW - P}" y="${OY + P + SC + 40}" text-anchor="end" font-family="monospace" font-size="24" fill="${INK}">${signatureText()}</text>\n  </g>\n`;
     s += '</svg>\n';
     return s;
 }
@@ -818,6 +846,7 @@ function drawPanelTo(pg, i) {
 
 
 function setup() {
+    applyPaper();
     const c = createCanvas(TW, TH);
     c.parent('canvas-container');
     pixelDensity(1);
