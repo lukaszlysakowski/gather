@@ -523,6 +523,7 @@ function buildThread() {
 function regenerate(newSeed) {
     if (newSeed) state.masterSeed = Math.floor(Math.random() * 1e9);
     applyPaper();
+    updateSeedDisplay();
     randomSeed(state.masterSeed);
     rollField();
     runPanels();
@@ -647,6 +648,124 @@ function setupControls() {
     document.getElementById('btn-png').addEventListener('click', () => exportPNG(1));
     document.getElementById('btn-png5').addEventListener('click', () => exportPNG(5));
     document.getElementById('btn-panels').addEventListener('click', () => exportPanels(5));
+    setupPresets();
+}
+
+// --- presets: seed + settings, saved by name (same scheme as the redaction plotter) ---
+// Stored in localStorage under PRESETS_KEY as { name: preset }. Settings are kept by their option
+// labels (e.g. "Broad"), not indexes, so a preset still loads if an option list is reordered.
+const PRESETS_KEY = 'gatherPresets';
+
+function readPresets() {
+    try { return JSON.parse(localStorage.getItem(PRESETS_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+function writePresets(p) {
+    try { localStorage.setItem(PRESETS_KEY, JSON.stringify(p)); } catch (e) { alert('Could not save presets: ' + e.message); }
+}
+
+function getPreset() {
+    const settings = {};
+    for (const def of CONTROL_DEFS) if (def.key !== 'paper') settings[def.key] = def.opts[ui[def.key]];
+    return { seed: state.masterSeed, paper: PAPER_KEYS[ui.paper], settings };
+}
+
+function applyPreset(p) {
+    if (!p || typeof p !== 'object') return false;
+    if (p.paper && PAPERS[p.paper]) ui.paper = PAPER_KEYS.indexOf(p.paper);
+    for (const def of CONTROL_DEFS) {
+        const v = p.settings && p.settings[def.key];
+        const i = def.opts.indexOf(v);
+        if (i >= 0) ui[def.key] = i;
+    }
+    syncControlButtons();
+    if (Number.isFinite(+p.seed)) state.masterSeed = +p.seed;
+    regenerate(false);   // keeps the preset's seed
+    return true;
+}
+
+function updatePresetDropdown(selected) {
+    const sel = document.getElementById('savedPresets');
+    sel.innerHTML = '<option value="">load preset…</option>';
+    for (const name of Object.keys(readPresets())) {
+        const o = document.createElement('option');
+        o.value = name; o.textContent = name;
+        sel.appendChild(o);
+    }
+    sel.value = selected || '';
+}
+
+// Default preset name: the piece's own title line plus the time saved,
+// e.g. "Gather · seed 535456057 · 2026-12-13 20:26" (same form as the piece's signature).
+function presetName() {
+    const d = new Date(), pad = n => String(n).padStart(2, '0');
+    return `${signatureText()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function updateSeedDisplay() {
+    const el = document.getElementById('seedDisplay');
+    if (el) el.textContent = state.masterSeed;
+}
+
+function setupPresets() {
+    const sel = document.getElementById('savedPresets');
+    document.getElementById('btn-preset-save').addEventListener('click', () => {
+        const name = prompt('Name for this preset:', presetName());
+        if (!name) return;
+        const all = readPresets();
+        if (all[name] && !confirm(`Replace the preset "${name}"?`)) return;
+        all[name] = getPreset();
+        writePresets(all);
+        updatePresetDropdown(name);
+    });
+    sel.addEventListener('change', () => {
+        const p = readPresets()[sel.value];
+        if (p) applyPreset(p);
+    });
+    document.getElementById('btn-preset-delete').addEventListener('click', () => {
+        const name = sel.value;
+        if (!name) { alert('Select a preset to delete first.'); return; }
+        if (!confirm(`Delete the preset "${name}"?`)) return;
+        const all = readPresets();
+        delete all[name];
+        writePresets(all);
+        updatePresetDropdown();
+    });
+    document.getElementById('btn-preset-export').addEventListener('click', () => {
+        const all = readPresets();
+        if (!Object.keys(all).length) { alert('No presets to export yet. Save one first.'); return; }
+        downloadBlob(new Blob([JSON.stringify(all, null, 2)], { type: 'application/json' }), `Gather_presets_${Date.now()}.json`);
+    });
+    const file = document.getElementById('presetFile');
+    document.getElementById('btn-preset-import').addEventListener('click', () => file.click());
+    file.addEventListener('change', (e) => {
+        const f = e.target.files[0];
+        if (!f) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            try {
+                const imported = JSON.parse(reader.result);
+                if (!imported || typeof imported !== 'object' || Array.isArray(imported)) throw new Error('not a presets file');
+                const all = readPresets();
+                let count = 0;
+                for (const name of Object.keys(imported)) {
+                    const p = imported[name];
+                    if (!p || typeof p !== 'object' || !('seed' in p)) continue;
+                    let finalName = name;
+                    while (all[finalName]) finalName += ' (imported)';
+                    all[finalName] = p;
+                    count++;
+                }
+                writePresets(all);
+                updatePresetDropdown();
+                alert(`Imported ${count} preset(s).`);
+            } catch (err) {
+                alert('Could not import: the file is not a Gather presets file.');
+            }
+        };
+        reader.readAsText(f);
+        e.target.value = '';   // so the same file can be imported again
+    });
+    updatePresetDropdown();
 }
 
 function polyToPath(pts) {
@@ -703,8 +822,19 @@ function exportSVG() {
 // that panel's border + streaks at their true position, plus the COMPLETE red thread (the one line
 // crossing all three panels) as its own layer. Overlaying the three SVGs reconstructs the composite.
 const PANEL_NAMES = ['left', 'center', 'right'];
-function buildPanelSVG(i) {
+// Cropped panel exports trim the sheet to the panel itself, plus CROP_PAD on each side so the
+// border's stroke is not cut in half.
+const CROP_PAD = 1;
+function cropBox(i) {
+    const r = PANELS[i];
+    return { x: r.x0 - CROP_PAD, y: r.y0 - CROP_PAD, s: r.s + 2 * CROP_PAD };
+}
+
+// cropped = false: the full sheet, in register with the other panels; true: just this panel.
+function buildPanelSVG(i, cropped) {
     const rect = PANELS[i];
+    const box = cropped ? cropBox(i) : { x: 0, y: 0, w: TW, h: TH };
+    if (cropped) box.w = box.h = box.s;
     const map = pt => panelMap(pt, rect);   // triptych coords (carries any per-panel flip)
     const light = [], heavy = [];
     for (const seg of state.panels[i].segments) {
@@ -715,10 +845,10 @@ function buildPanelSVG(i) {
     const threadPaths = state.thread.length >= 2 ? [polyToPath(state.thread)] : [];   // the full cross-panel line
     let out = '<?xml version="1.0" encoding="UTF-8"?>\n' +
         `<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" ` +
-        `width="${TW}" height="${TH}" viewBox="0 0 ${TW} ${TH}">\n`;
+        `width="${box.w}" height="${box.h}" viewBox="${box.x} ${box.y} ${box.w} ${box.h}">\n`;
     // clip the red thread to THIS panel's border, so the line stays bundled inside its own frame
     out += `  <defs><clipPath id="panelClip"><rect x="${rect.x0}" y="${rect.y0}" width="${rect.s}" height="${rect.s}"/></clipPath></defs>\n`;
-    out += `  <rect width="${TW}" height="${TH}" fill="${PAPER}"/>\n`;
+    out += `  <rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" fill="${PAPER}"/>\n`;
     out += svgPass('Border', INK, 0.9, ui.borders === 0 ? borderPaths : []);
     out += svgPass('Streaks-light', INK, 0.4, light);
     out += svgPass('Streaks-heavy', INK, 0.8, heavy);
@@ -779,18 +909,26 @@ function downloadBlob(blob, filename) {
 function exportPanels(scale) {
     const enc = new TextEncoder();
     const entries = [];
+    const base = `gather-seed${state.masterSeed}`;
     for (let i = 0; i < 3; i++) {
-        entries.push({ name: `gather-seed${state.masterSeed}-${PANEL_NAMES[i]}.svg`, bytes: enc.encode(buildPanelSVG(i)) });
+        entries.push({ name: `${base}-${PANEL_NAMES[i]}.svg`, bytes: enc.encode(buildPanelSVG(i, false)) });
+        entries.push({ name: `${base}-${PANEL_NAMES[i]}-cropped.svg`, bytes: enc.encode(buildPanelSVG(i, true)) });
     }
-    let i = 0;
+    // PNG jobs: each panel on the full sheet (in register), then each panel cropped to itself
+    const jobs = [];
+    for (let i = 0; i < 3; i++) jobs.push({ idx: i, cropped: false });
+    for (let i = 0; i < 3; i++) jobs.push({ idx: i, cropped: true });
+    let j = 0;
     (function next() {
-        if (i >= 3) { downloadBlob(makeZip(entries), `gather-seed${state.masterSeed}-panels.zip`); return; }
-        const idx = i++;
-        const pg = createGraphics(TW, TH);   // full triptych canvas, in register with the SVGs
+        if (j >= jobs.length) { downloadBlob(makeZip(entries), `${base}-panels.zip`); return; }
+        const { idx, cropped } = jobs[j++];
+        const box = cropped ? cropBox(idx) : null;
+        const pg = cropped ? createGraphics(box.s, box.s) : createGraphics(TW, TH);
         pg.pixelDensity(scale);
+        if (cropped) pg.translate(-box.x, -box.y);   // draw in sheet coordinates, keep only the panel
         drawPanelTo(pg, idx);
         pg.canvas.toBlob(async (blob) => {
-            entries.push({ name: `gather-seed${state.masterSeed}-${PANEL_NAMES[idx]}-${scale}x.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
+            entries.push({ name: `${base}-${PANEL_NAMES[idx]}${cropped ? '-cropped' : ''}-${scale}x.png`, bytes: new Uint8Array(await blob.arrayBuffer()) });
             pg.remove();
             next();
         }, 'image/png');
