@@ -194,6 +194,16 @@
             background: var(--surface-hi);
         }
 
+        /* control values are <button>s: drop the browser's default button look */
+        button.ctrl-val {
+            background: transparent;
+            border: none;
+            padding: 0;
+            font-family: var(--font);
+            cursor: pointer;
+        }
+        button.ctrl-val:hover { color: var(--accent); }
+
         /* ── PRESETS ────────────────────────────── */
 
         .seed-line {
